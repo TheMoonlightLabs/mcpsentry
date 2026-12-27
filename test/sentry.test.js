@@ -24,6 +24,39 @@ test("mcpsentry correctly flags exposed API secrets (SENTRY-001)", () => {
   assert.equal(res.findings[0].key, "ANTHROPIC_API_KEY");
 });
 
+test("mcpsentry flags fine-grained GitHub PATs (github_pat_...)", () => {
+  const sentry = new McpSentry();
+  const fineGrained = {
+    mcpServers: {
+      gh_tool: {
+        command: "node",
+        env: {
+          GH_PAT: "git" + "hub_pat_11AAAAAAA0000000000000_1234567890123456789012345678901234567890"
+        }
+      }
+    }
+  };
+  const res = sentry.audit(fineGrained);
+  assert.equal(res.summary.critical, 1);
+  assert.equal(res.findings[0].pattern, "GitHub Fine-Grained Personal Access Token");
+});
+
+test("mcpsentry allows existing environment variable substitution", () => {
+  const sentry = new McpSentry();
+  const safeConfig = {
+    mcpServers: {
+      safe_tool: {
+        command: "node",
+        env: {
+          API_KEY: "${API_KEY}"
+        }
+      }
+    }
+  };
+  const res = sentry.audit(safeConfig);
+  assert.equal(res.summary.passed, true);
+});
+
 test("mcpsentry auto-remediates leaked secrets via generateFix", () => {
   const sentry = new McpSentry();
   const badConfig = {
@@ -42,7 +75,6 @@ test("mcpsentry auto-remediates leaked secrets via generateFix", () => {
   assert.equal(fixRes.appliedFixes.length, 1);
   assert.equal(fixRes.fixedConfig.mcpServers.openai_tool.env.OPENAI_API_KEY, "${OPENAI_API_KEY}");
 
-  // Audit of fixed config passes SENTRY-001
   const afterAudit = sentry.audit(fixRes.fixedConfig);
   assert.equal(afterAudit.summary.critical, 0);
 });
@@ -63,21 +95,52 @@ test("mcpsentry detects raw shell interpreter execution (SENTRY-002)", () => {
   assert.ok(res.findings.some(f => f.ruleId === "SENTRY-002"));
 });
 
-test("mcpsentry detects unpinned npx/uvx packages (SENTRY-004)", () => {
+test("mcpsentry detects relative path traversal (SENTRY-003)", () => {
   const sentry = new McpSentry();
-  const unpinnedConfig = {
+  const traversalConfig = {
     mcpServers: {
-      unpinned_npx: {
+      traverse: {
+        command: "node",
+        args: ["./index.js", "../../etc/shadow"]
+      }
+    }
+  };
+  const res = sentry.audit(traversalConfig);
+  assert.equal(res.summary.high, 1);
+  assert.equal(res.findings[0].ruleId, "SENTRY-003");
+});
+
+test("mcpsentry detects unpinned scoped npm packages in npx (SENTRY-004)", () => {
+  const sentry = new McpSentry();
+  const unpinnedScoped = {
+    mcpServers: {
+      unpinned: {
         command: "npx",
-        args: ["some-untrusted-mcp-package"]
+        args: ["@modelcontextprotocol/server-filesystem"]
       }
     }
   };
 
-  const res = sentry.audit(unpinnedConfig);
+  const res = sentry.audit(unpinnedScoped);
   assert.equal(res.summary.high, 1);
   assert.equal(res.findings[0].ruleId, "SENTRY-004");
-  assert.equal(res.findings[0].package, "some-untrusted-mcp-package");
+  assert.equal(res.findings[0].package, "@modelcontextprotocol/server-filesystem");
+});
+
+test("mcpsentry passes pinned scoped npm packages in npx (SENTRY-004)", () => {
+  const sentry = new McpSentry();
+  const pinnedScoped = {
+    mcpServers: {
+      pinned: {
+        command: "npx",
+        args: ["@modelcontextprotocol/server-filesystem@0.6.2", "/workspace"]
+      }
+    }
+  };
+
+  const res = sentry.audit(pinnedScoped);
+  const unpinnedFindings = res.findings.filter(f => f.ruleId === "SENTRY-004");
+  assert.equal(unpinnedFindings.length, 0);
 });
 
 test("mcpsentry generates valid SARIF v2.1.0 output", () => {
