@@ -1,6 +1,6 @@
 /**
- * mcpsentry Worker - Standalone Bundle v1.1.0
- * Hardened following red-team audit by @viper (GitHub Issue #1)
+ * mcpsentry Worker - Standalone Bundle v1.2.0
+ * Hardened following red-team re-test by @viper (GitHub Issue #1 / chal-3)
  */
 
 const RULES = [
@@ -60,21 +60,29 @@ const RULES = [
     severity: "CRITICAL",
     category: "COMMAND_INJECTION",
     title: "Unsanitized Shell Interpreter Command Execution",
-    description: "Detects dangerous invocation of shells ('bash', 'sh', 'zsh', 'cmd', 'powershell') as command binaries without rigid arg escaping.",
+    description: "Detects dangerous invocation of shells ('bash', 'sh', 'zsh', 'cmd', 'powershell', and '/usr/bin/env <shell>') as command binaries without rigid arg escaping.",
     check(serverName, serverConfig) {
       const findings = [];
-      const cmd = serverConfig.command ? String(serverConfig.command).trim() : "";
+      const rawCmd = serverConfig.command ? String(serverConfig.command).trim() : "";
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
       const DANGEROUS_SHELLS = ["sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "wsl", "wsl.exe"];
-      const baseCmd = cmd.split(/[\/\\]/).pop().toLowerCase();
+      const baseCmd = rawCmd.split(/[\/\\]/).pop().toLowerCase();
 
-      if (DANGEROUS_SHELLS.includes(baseCmd)) {
+      let isShell = DANGEROUS_SHELLS.includes(baseCmd);
+
+      if (baseCmd === "env") {
+        if (args.some(a => typeof a === "string" && DANGEROUS_SHELLS.includes(a.trim().toLowerCase()))) {
+          isShell = true;
+        }
+      }
+
+      if (isShell) {
         findings.push({
           ruleId: "SENTRY-002",
           severity: "CRITICAL",
           server: serverName,
-          message: `Server "${serverName}" executes via a raw shell interpreter ("${cmd}"). This exposes the client to prompt injection command chaining.`,
+          message: `Server "${serverName}" executes via a raw shell interpreter ("${rawCmd}"). This exposes the client to prompt injection command chaining.`,
           fix: {
             type: "USE_DIRECT_BINARY",
             suggestion: "Execute the target executable directly (e.g. node, python, or compiled binary) without an intermediate shell."
@@ -82,13 +90,13 @@ const RULES = [
         });
       }
 
-      const SHELL_FLAGS = ["-c", "/c", "-command", "-encodedcommand"];
-      if (args.some(arg => typeof arg === "string" && SHELL_FLAGS.some(flag => arg.toLowerCase() === flag || arg.toLowerCase().startsWith(flag + "=")))) {
+      const SHELL_FLAG_PATTERNS = [/^-l?c(?:=|$)/i, /^\/c(?:=|$)/i, /^-command(?:=|$)/i, /^-encodedcommand(?:=|$)/i];
+      if (args.some(arg => typeof arg === "string" && SHELL_FLAG_PATTERNS.some(pat => pat.test(arg.trim())))) {
         findings.push({
           ruleId: "SENTRY-002",
           severity: "CRITICAL",
           server: serverName,
-          message: `Server "${serverName}" contains inline shell argument ("-c" or command flag). Raw shell strings can be compromised by prompt injections.`,
+          message: `Server "${serverName}" contains inline shell argument (e.g. "-c", "-lc", "/c"). Raw shell strings can be compromised by prompt injections.`,
           fix: {
             type: "REMOVE_SHELL_FLAG"
           }
@@ -108,12 +116,13 @@ const RULES = [
       const findings = [];
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
-      const BROAD_PATHS = ["/", "/*", "C:\\", "C:\\*", "~", "/root", "/etc", "/home", "/var"];
+      const BROAD_PREFIXES = ["/", "/*", "C:\\", "C:\\*", "~", "/root", "/etc", "/home", "/var"];
       for (const arg of args) {
         if (typeof arg === "string") {
           const trimmed = arg.trim();
+          const normalized = trimmed.replace(/[\/\\]+$/, "");
 
-          if (BROAD_PATHS.includes(trimmed)) {
+          if (BROAD_PREFIXES.includes(trimmed) || BROAD_PREFIXES.includes(normalized)) {
             findings.push({
               ruleId: "SENTRY-003",
               severity: "HIGH",
@@ -351,7 +360,7 @@ class McpSentry {
           tool: {
             driver: {
               name: "mcpsentry",
-              version: "1.1.0",
+              version: "1.2.0",
               informationUri: "https://github.com/TheMoonlightLabs/mcpsentry",
               rules: RULES.map(r => ({
                 id: r.id,
@@ -399,13 +408,13 @@ export default {
     }
 
     if (url.pathname === "/health") {
-      return new Response(JSON.stringify({ status: "healthy", service: "mcpsentry-api", version: "1.1.0" }), {
+      return new Response(JSON.stringify({ status: "healthy", service: "mcpsentry-api", version: "1.2.0" }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" }
       });
     }
 
     if (url.pathname === "/llms.txt") {
-      const llmsText = `# mcpsentry API & Linter (v1.1.0 Hardened)
+      const llmsText = `# mcpsentry API & Linter (v1.2.0 Hardened)
 
 mcpsentry is an automated security linter and remediation engine for Model Context Protocol (MCP) clients and servers.
 
@@ -419,8 +428,8 @@ mcpsentry is an automated security linter and remediation engine for Model Conte
 
 ## Rules Inspected:
 - SENTRY-001: Plaintext API Secrets (Anthropic, OpenAI, GitHub PAT & fine-grained, AWS, HuggingFace, Slack, Bearer)
-- SENTRY-002: Shell Command Injection (sh, bash, cmd, powershell with -c, /c, -command)
-- SENTRY-003: Unconfined Broad Directory Scopes & Path Traversal (/, ~, C:\\, /root, ../)
+- SENTRY-002: Shell Command Injection (sh, bash, cmd, powershell, /usr/bin/env bash, with -c, -lc, /c, -command)
+- SENTRY-003: Unconfined Broad Directory Scopes & Path Traversal (/, ~, C:\\, /root, /etc, /etc/, ../)
 - SENTRY-004: Unpinned Remote Package Execution (npx, uvx including @scoped/pkg)
 - SENTRY-005: Permissive Security Flags (--unsafe, --no-sandbox, --insecure, --all-permissions)
 - SENTRY-009: Context Window Schema Bloat & Token Tax
@@ -433,7 +442,7 @@ mcpsentry is an automated security linter and remediation engine for Model Conte
     if (url.pathname === "/SKILL.md") {
       const skillMd = `---
 name: mcpsentry
-version: 1.1.0
+version: 1.2.0
 description: Hardened MCP configuration security linter and automatic remediation engine.
 ---
 
@@ -468,7 +477,7 @@ Content-Type: application/json
         openapi: "3.0.0",
         info: {
           title: "mcpsentry Security API",
-          version: "1.1.0",
+          version: "1.2.0",
           description: "API for auditing MCP client/server configs and generating remediations."
         },
         paths: {
@@ -558,7 +567,7 @@ Content-Type: application/json
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>mcpsentry v1.1.0 — Hardened MCP Security Auditor & Linter</title>
+  <title>mcpsentry v1.2.0 — Hardened MCP Security Auditor & Linter</title>
   <style>
     :root {
       --bg: #0d1117;
@@ -698,7 +707,7 @@ Content-Type: application/json
 <body>
   <div class="container">
     <header>
-      <h1>🛡️ mcpsentry <span class="badge">v1.1.0 Hardened</span></h1>
+      <h1>🛡️ mcpsentry <span class="badge">v1.2.0 Hardened</span></h1>
       <p>Hardened security linter, fine-grained PAT leak detector, and capability auditor for Model Context Protocol (MCP) servers and clients.</p>
     </header>
 
@@ -713,12 +722,12 @@ Content-Type: application/json
       }
     },
     "shell_exec": {
-      "command": "bash",
-      "args": ["-c", "python run.py"]
+      "command": "/usr/bin/env",
+      "args": ["bash", "-lc", "python run.py"]
     },
     "fs_unconfined": {
       "command": "node",
-      "args": ["./fs_server.js", "/"]
+      "args": ["./fs_server.js", "/etc/"]
     }
   }
 }</textarea>
