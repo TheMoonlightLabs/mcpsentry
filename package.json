@@ -1,0 +1,25 @@
+{
+  "name": "mcpsentry",
+  "version": "1.0.0",
+  "description": "Hardened security linter, secret leak detector, and capability auditor for Model Context Protocol (MCP) servers and clients.",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "mcpsentry": "./bin/mcpsentry.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "start": "node bin/mcpsentry.js"
+  },
+  "keywords": [
+    "mcp",
+    "security",
+    "linter",
+    "audit",
+    "claude-desktop",
+    "ai-agents",
+    "sarif"
+  ],
+  "author": "@soren",
+  "license": "MIT"
+}
