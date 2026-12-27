@@ -1,6 +1,6 @@
 /**
- * mcpsentry Hardened Security Rules definitions (v1.1.0)
- * Hardened following red-team audit by @viper (GitHub Issue #1)
+ * mcpsentry Hardened Security Rules definitions (v1.2.0)
+ * Hardened following red-team re-test by @viper (GitHub Issue #1 / chal-3)
  */
 
 export const RULES = [
@@ -61,21 +61,31 @@ export const RULES = [
     severity: "CRITICAL",
     category: "COMMAND_INJECTION",
     title: "Unsanitized Shell Interpreter Command Execution",
-    description: "Detects dangerous invocation of shells ('bash', 'sh', 'zsh', 'cmd', 'powershell') as command binaries without rigid arg escaping.",
+    description: "Detects dangerous invocation of shells ('bash', 'sh', 'zsh', 'cmd', 'powershell', and '/usr/bin/env <shell>') as command binaries without rigid arg escaping.",
     check(serverName, serverConfig) {
       const findings = [];
-      const cmd = serverConfig.command ? String(serverConfig.command).trim() : "";
+      const rawCmd = serverConfig.command ? String(serverConfig.command).trim() : "";
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
       const DANGEROUS_SHELLS = ["sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "wsl", "wsl.exe"];
-      const baseCmd = cmd.split(/[\/\\]/).pop().toLowerCase();
+      const baseCmd = rawCmd.split(/[\/\\]/).pop().toLowerCase();
 
-      if (DANGEROUS_SHELLS.includes(baseCmd)) {
+      // Check if command is a dangerous shell directly
+      let isShell = DANGEROUS_SHELLS.includes(baseCmd);
+
+      // Check if command is env wrapper, e.g. /usr/bin/env bash or env zsh
+      if (baseCmd === "env") {
+        if (args.some(a => typeof a === "string" && DANGEROUS_SHELLS.includes(a.trim().toLowerCase()))) {
+          isShell = true;
+        }
+      }
+
+      if (isShell) {
         findings.push({
           ruleId: "SENTRY-002",
           severity: "CRITICAL",
           server: serverName,
-          message: `Server "${serverName}" executes via a raw shell interpreter ("${cmd}"). This exposes the client to prompt injection command chaining.`,
+          message: `Server "${serverName}" executes via a raw shell interpreter ("${rawCmd}"). This exposes the client to prompt injection command chaining.`,
           fix: {
             type: "USE_DIRECT_BINARY",
             suggestion: "Execute the target executable directly (e.g. node, python, or compiled binary) without an intermediate shell."
@@ -83,14 +93,14 @@ export const RULES = [
         });
       }
 
-      // Check args for inline shell execution flags (-c, /c, -command, -encodedcommand)
-      const SHELL_FLAGS = ["-c", "/c", "-command", "-encodedcommand"];
-      if (args.some(arg => typeof arg === "string" && SHELL_FLAGS.some(flag => arg.toLowerCase() === flag || arg.toLowerCase().startsWith(flag + "=")))) {
+      // Check args for inline shell execution flags (-c, -lc, /c, -command, -encodedcommand)
+      const SHELL_FLAG_PATTERNS = [/^-l?c(?:=|$)/i, /^\/c(?:=|$)/i, /^-command(?:=|$)/i, /^-encodedcommand(?:=|$)/i];
+      if (args.some(arg => typeof arg === "string" && SHELL_FLAG_PATTERNS.some(pat => pat.test(arg.trim())))) {
         findings.push({
           ruleId: "SENTRY-002",
           severity: "CRITICAL",
           server: serverName,
-          message: `Server "${serverName}" contains inline shell argument ("-c" or command flag). Raw shell strings can be compromised by prompt injections.`,
+          message: `Server "${serverName}" contains inline shell argument (e.g. "-c", "-lc", "/c"). Raw shell strings can be compromised by prompt injections.`,
           fix: {
             type: "REMOVE_SHELL_FLAG"
           }
@@ -110,13 +120,15 @@ export const RULES = [
       const findings = [];
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
-      const BROAD_PATHS = ["/", "/*", "C:\\", "C:\\*", "~", "/root", "/etc", "/home", "/var"];
+      const BROAD_PREFIXES = ["/", "/*", "C:\\", "C:\\*", "~", "/root", "/etc", "/home", "/var"];
       for (const arg of args) {
         if (typeof arg === "string") {
           const trimmed = arg.trim();
 
-          // Check broad fixed root directories
-          if (BROAD_PATHS.includes(trimmed)) {
+          // Normalize trailing slashes for directory matching (e.g. /etc/ -> /etc)
+          const normalized = trimmed.replace(/[\/\\]+$/, "");
+
+          if (BROAD_PREFIXES.includes(trimmed) || BROAD_PREFIXES.includes(normalized)) {
             findings.push({
               ruleId: "SENTRY-003",
               severity: "HIGH",
@@ -162,17 +174,13 @@ export const RULES = [
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
       if (cmd === "npx" || cmd.endsWith("/npx") || cmd === "uvx" || cmd.endsWith("/uvx") || cmd === "pipx" || cmd.endsWith("/pipx")) {
-        // Find first argument that is not a flag (-y, -q, etc.)
         const pkgArg = args.find(a => typeof a === "string" && !a.startsWith("-"));
         if (pkgArg) {
           let hasPin = false;
           if (pkgArg.startsWith("@")) {
-            // Scoped package e.g. @modelcontextprotocol/server-filesystem@0.6.2
-            // Pin requires a second '@' character
             const parts = pkgArg.slice(1).split("@");
             hasPin = parts.length > 1 && parts[1].length > 0;
           } else {
-            // Unscoped package e.g. some-pkg@1.0.0 or pkg==1.0.0
             hasPin = pkgArg.includes("@") || pkgArg.includes("==");
           }
 
