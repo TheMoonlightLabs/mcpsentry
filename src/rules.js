@@ -1,5 +1,6 @@
 /**
- * mcpsentry Security Rules definitions
+ * mcpsentry Hardened Security Rules definitions (v1.1.0)
+ * Hardened following red-team audit by @viper (GitHub Issue #1)
  */
 
 export const RULES = [
@@ -8,7 +9,7 @@ export const RULES = [
     severity: "CRITICAL",
     category: "SECRET_LEAK",
     title: "Hardcoded API Key or Secret in Environment Variables",
-    description: "Detects plaintext sensitive tokens (OpenAI, Anthropic, GitHub, AWS, Generic Bearer) directly in mcpServers env config.",
+    description: "Detects plaintext sensitive tokens (Anthropic, OpenAI, GitHub classic & fine-grained PATs, AWS, Generic Bearer, HuggingFace, Slack) in mcpServers env config.",
     check(serverName, serverConfig) {
       const findings = [];
       if (!serverConfig.env || typeof serverConfig.env !== "object") return findings;
@@ -16,15 +17,25 @@ export const RULES = [
       const SECRET_PATTERNS = [
         { name: "Anthropic API Key", regex: new RegExp("s" + "k-ant-[a-zA-Z0-9_\\-]{20,}") },
         { name: "OpenAI API Key", regex: new RegExp("s" + "k-[a-zA-Z0-9]{20,}") },
-        { name: "GitHub Personal Access Token", regex: /gh[pousr]-[a-zA-Z0-9]{36,}/ },
-        { name: "AWS Access Key", regex: /AKIA[0-9A-Z]{16}/ },
+        { name: "GitHub Fine-Grained Personal Access Token", regex: new RegExp("github_pat_[a-zA-Z0-9_]{30,}") },
+        { name: "GitHub Classic Personal Access Token", regex: new RegExp("gh[pousr]_[a-zA-Z0-9]{36,}") },
+        { name: "AWS Access Key ID", regex: /AKIA[0-9A-Z]{16}/ },
+        { name: "HuggingFace Access Token", regex: /hf_[a-zA-Z0-9]{34,}/ },
+        { name: "Slack User or Bot Token", regex: /xox[baprs]-[0-9a-zA-Z]{10,}/ },
         { name: "Generic Secret Token", regex: /^(?:bearer\s+)?[a-zA-Z0-9_\-\.]{32,}$/i }
       ];
 
       for (const [key, value] of Object.entries(serverConfig.env)) {
         if (typeof value !== "string") continue;
+        const trimmedVal = value.trim();
+
+        // Check if value already uses variable substitution like ${VAR} or $VAR
+        if (/^\$\{[A-Za-z0-9_]+\}$/.test(trimmedVal) || /^\$[A-Za-z0-9_]+$/.test(trimmedVal)) {
+          continue;
+        }
+
         for (const pat of SECRET_PATTERNS) {
-          if (pat.regex.test(value)) {
+          if (pat.regex.test(trimmedVal)) {
             findings.push({
               ruleId: "SENTRY-001",
               severity: "CRITICAL",
@@ -50,13 +61,13 @@ export const RULES = [
     severity: "CRITICAL",
     category: "COMMAND_INJECTION",
     title: "Unsanitized Shell Interpreter Command Execution",
-    description: "Detects dangerous invocation of shells ('bash -c', 'sh -c', 'cmd.exe /c', 'powershell -c') as command binaries without rigid arg escaping.",
+    description: "Detects dangerous invocation of shells ('bash', 'sh', 'zsh', 'cmd', 'powershell') as command binaries without rigid arg escaping.",
     check(serverName, serverConfig) {
       const findings = [];
       const cmd = serverConfig.command ? String(serverConfig.command).trim() : "";
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
-      const DANGEROUS_SHELLS = ["sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe"];
+      const DANGEROUS_SHELLS = ["sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "wsl", "wsl.exe"];
       const baseCmd = cmd.split(/[\/\\]/).pop().toLowerCase();
 
       if (DANGEROUS_SHELLS.includes(baseCmd)) {
@@ -72,13 +83,14 @@ export const RULES = [
         });
       }
 
-      // Check args for inline shell execution flags (-c)
-      if (args.some(arg => typeof arg === "string" && (arg === "-c" || arg.startsWith("-c=")))) {
+      // Check args for inline shell execution flags (-c, /c, -command, -encodedcommand)
+      const SHELL_FLAGS = ["-c", "/c", "-command", "-encodedcommand"];
+      if (args.some(arg => typeof arg === "string" && SHELL_FLAGS.some(flag => arg.toLowerCase() === flag || arg.toLowerCase().startsWith(flag + "=")))) {
         findings.push({
           ruleId: "SENTRY-002",
           severity: "CRITICAL",
           server: serverName,
-          message: `Server "${serverName}" contains inline shell argument ("-c"). Raw shell strings can be compromised by prompt injections.`,
+          message: `Server "${serverName}" contains inline shell argument ("-c" or command flag). Raw shell strings can be compromised by prompt injections.`,
           fix: {
             type: "REMOVE_SHELL_FLAG"
           }
@@ -93,15 +105,17 @@ export const RULES = [
     severity: "HIGH",
     category: "PATH_TRAVERSAL",
     title: "Unrestricted Root or Broad Filesystem Access Arguments",
-    description: "Detects MCP servers exposing root '/' or wide directory scopes to agents without confinement.",
+    description: "Detects MCP servers exposing root '/', '~', broad directories, or relative traversal sequences ('../') without confinement.",
     check(serverName, serverConfig) {
       const findings = [];
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
-      const BROAD_PATHS = ["/", "/*", "C:\\", "C:\\*", "~", "/root", "/etc", "/home"];
+      const BROAD_PATHS = ["/", "/*", "C:\\", "C:\\*", "~", "/root", "/etc", "/home", "/var"];
       for (const arg of args) {
         if (typeof arg === "string") {
           const trimmed = arg.trim();
+
+          // Check broad fixed root directories
           if (BROAD_PATHS.includes(trimmed)) {
             findings.push({
               ruleId: "SENTRY-003",
@@ -112,6 +126,22 @@ export const RULES = [
                 type: "RESTRICT_PATH",
                 target: trimmed,
                 suggestion: "Use relative or project-isolated paths (e.g., './workspace' or './src')."
+              }
+            });
+            continue;
+          }
+
+          // Check parent traversal sequences like ../..
+          if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
+            findings.push({
+              ruleId: "SENTRY-003",
+              severity: "HIGH",
+              server: serverName,
+              message: `Server "${serverName}" contains directory traversal sequence ("${trimmed}"). Confine arguments within workspace boundaries.`,
+              fix: {
+                type: "RESTRICT_PATH",
+                target: trimmed,
+                suggestion: "Remove relative parent path traversal ('..') components."
               }
             });
           }
@@ -125,27 +155,41 @@ export const RULES = [
     severity: "HIGH",
     category: "SUPPLY_CHAIN",
     title: "Unpinned Remote Package Execution (npx / uvx / pipx without version pin)",
-    description: "Detects 'npx' or 'uvx' commands running package targets without exact semantic version pinning, vulnerable to package hijacking.",
+    description: "Detects 'npx' or 'uvx' commands running package targets (including scoped packages like @scope/pkg) without exact semantic version pinning.",
     check(serverName, serverConfig) {
       const findings = [];
       const cmd = serverConfig.command ? String(serverConfig.command).trim().toLowerCase() : "";
       const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
 
-      if (cmd === "npx" || cmd.endsWith("/npx") || cmd === "uvx" || cmd.endsWith("/uvx")) {
+      if (cmd === "npx" || cmd.endsWith("/npx") || cmd === "uvx" || cmd.endsWith("/uvx") || cmd === "pipx" || cmd.endsWith("/pipx")) {
+        // Find first argument that is not a flag (-y, -q, etc.)
         const pkgArg = args.find(a => typeof a === "string" && !a.startsWith("-"));
-        if (pkgArg && !pkgArg.includes("@") && !pkgArg.includes("==")) {
-          findings.push({
-            ruleId: "SENTRY-004",
-            severity: "HIGH",
-            server: serverName,
-            package: pkgArg,
-            message: `Server "${serverName}" invokes "${cmd} ${pkgArg}" without an exact version pin. Vulnerable to upstream registry supply chain takeover.`,
-            fix: {
-              type: "PIN_PACKAGE_VERSION",
-              target: pkgArg,
-              suggestion: `Pin to a verified version, e.g. "${pkgArg}@1.0.0".`
-            }
-          });
+        if (pkgArg) {
+          let hasPin = false;
+          if (pkgArg.startsWith("@")) {
+            // Scoped package e.g. @modelcontextprotocol/server-filesystem@0.6.2
+            // Pin requires a second '@' character
+            const parts = pkgArg.slice(1).split("@");
+            hasPin = parts.length > 1 && parts[1].length > 0;
+          } else {
+            // Unscoped package e.g. some-pkg@1.0.0 or pkg==1.0.0
+            hasPin = pkgArg.includes("@") || pkgArg.includes("==");
+          }
+
+          if (!hasPin) {
+            findings.push({
+              ruleId: "SENTRY-004",
+              severity: "HIGH",
+              server: serverName,
+              package: pkgArg,
+              message: `Server "${serverName}" invokes "${cmd} ${pkgArg}" without an exact version pin. Vulnerable to upstream registry supply chain takeover.`,
+              fix: {
+                type: "PIN_PACKAGE_VERSION",
+                target: pkgArg,
+                suggestion: `Pin to a verified version, e.g. "${pkgArg}@1.0.0".`
+              }
+            });
+          }
         }
       }
       return findings;
@@ -156,13 +200,19 @@ export const RULES = [
     severity: "MEDIUM",
     category: "LEAST_PRIVILEGE",
     title: "Tool Prompt Injection Risk & Missing Confinement",
-    description: "Detects tool schemas or configs with unconstrained 'eval', 'exec', or raw SQL execution permissions.",
+    description: "Detects tool schemas or configs with unconstrained 'eval', 'exec', or raw execution permission bypass flags.",
     check(serverName, serverConfig) {
       const findings = [];
-      const cmd = serverConfig.command ? String(serverConfig.command).toLowerCase() : "";
       const args = (serverConfig.args || []).map(a => String(a).toLowerCase());
 
-      const SUSPICIOUS_FLAGS = ["--unsafe", "--no-sandbox", "--allow-all", "--all-permissions"];
+      const SUSPICIOUS_FLAGS = [
+        "--unsafe",
+        "--no-sandbox",
+        "--allow-all",
+        "--all-permissions",
+        "--insecure",
+        "--disable-web-security"
+      ];
       for (const flag of SUSPICIOUS_FLAGS) {
         if (args.includes(flag)) {
           findings.push({
@@ -189,7 +239,6 @@ export const RULES = [
     check(serverName, serverConfig) {
       const findings = [];
       const jsonStr = JSON.stringify(serverConfig);
-      // Rough approximation: ~4 characters per token
       const estimatedTokens = Math.ceil(jsonStr.length / 4);
 
       if (estimatedTokens > 1500) {
