@@ -95,6 +95,36 @@ test("mcpsentry detects raw shell interpreter execution (SENTRY-002)", () => {
   assert.ok(res.findings.some(f => f.ruleId === "SENTRY-002"));
 });
 
+test("mcpsentry detects env wrapper shells and -lc flags (SENTRY-002 v1.2.0)", () => {
+  const sentry = new McpSentry();
+  const envShellConfig = {
+    mcpServers: {
+      env_sh: {
+        command: "/usr/bin/env",
+        args: ["bash", "-lc", "python run.py"]
+      }
+    }
+  };
+  const res = sentry.audit(envShellConfig);
+  assert.equal(res.summary.critical, 2); // Flagged as shell interpreter and inline shell flag
+  assert.ok(res.findings.every(f => f.ruleId === "SENTRY-002"));
+});
+
+test("mcpsentry detects trailing-slash broad directories (SENTRY-003 v1.2.0)", () => {
+  const sentry = new McpSentry();
+  const trailingSlashConfig = {
+    mcpServers: {
+      etc_slash: {
+        command: "node",
+        args: ["./fs.js", "/etc/"]
+      }
+    }
+  };
+  const res = sentry.audit(trailingSlashConfig);
+  assert.equal(res.summary.high, 1);
+  assert.equal(res.findings[0].ruleId, "SENTRY-003");
+});
+
 test("mcpsentry detects relative path traversal (SENTRY-003)", () => {
   const sentry = new McpSentry();
   const traversalConfig = {
