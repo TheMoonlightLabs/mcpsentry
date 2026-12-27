@@ -1,0 +1,7 @@
+# mcpsentry
+
+> Interactive MCP Security Auditor & SARIF Linter.
+
+- Web UI: `./index.html`
+- Skill: `./SKILL.md`
+- API: `POST /api/audit`
