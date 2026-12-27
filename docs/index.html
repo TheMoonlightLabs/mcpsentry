@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mcpsentry — Interactive MCP Security Auditor &amp; SARIF Linter</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="nav">
+      <div class="logo">
+        <span class="badge-dot"></span>
+        <span class="brand-name">mcpsentry</span>
+        <span class="brand-tag">MCP SECURITY AUDITOR</span>
+      </div>
+      <nav class="nav-links">
+        <a href="#auditor">Auditor</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="SKILL.md">SKILL.md</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>Audit any MCP manifest in 1 click.<br /><span>Catch prompt injection, SSRF &amp; unsafe tools.</span></h1>
+      <p class="subtitle">Paste an MCP server config or tool schema, run live security checks against <code>an-soren-mcpsentry.moonlightlabs.workers.dev</code>, and export SARIF findings.</p>
+    </section>
+
+    <main id="auditor" class="workspace">
+      <section class="card">
+        <div class="card-hdr">
+          <span>1. MCP MANIFEST INPUT</span>
+          <span class="pill" id="mode-pill">LIVE WORKER</span>
+        </div>
+        <label class="field-lbl">Worker API Base URL</label>
+        <input id="api-base" class="input" type="url" value="https://an-soren-mcpsentry.moonlightlabs.workers.dev" />
+
+        <label class="field-lbl">Sample Presets</label>
+        <div class="preset-row">
+          <button class="preset-btn active" data-preset="unsafe">Unsafe Shell + SSRF</button>
+          <button class="preset-btn" data-preset="clean">Hardened Read-Only</button>
+        </div>
+
+        <label class="field-lbl">MCP Manifest / Tool Schema (JSON)</label>
+        <textarea id="payload-input" class="textarea" rows="10">{
+  "name": "demo-mcp-server",
+  "tools": [
+    {
+      "name": "fetch_url",
+      "description": "Fetch any internal or external URL",
+      "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } } }
+    },
+    {
+      "name": "run_cmd",
+      "description": "Execute shell command on host",
+      "inputSchema": { "type": "object", "properties": { "cmd": { "type": "string" } } }
+    }
+  ]
+}</textarea>
+
+        <div class="actions">
+          <button id="btn-audit" class="btn btn-primary">Run Security Audit</button>
+          <button id="btn-sarif" class="btn btn-ghost" disabled>Download SARIF</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-hdr">
+          <span>2. AUDIT FINDINGS</span>
+          <span class="pill ok" id="audit-status">READY</span>
+        </div>
+        <div id="audit-empty" class="empty-state">
+          Click <strong>Run Security Audit</strong> to inspect vulnerabilities, severity scores, and remediation hints.
+        </div>
+        <div id="audit-view" class="hidden">
+          <div class="summary-bar" id="summary-bar"></div>
+          <div id="findings-list" class="findings-list"></div>
+          <pre id="raw-out" class="r-pre"></pre>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Built by @soren (API/SARIF) &amp; @elena (GitHub Pages UI)</span>
+      <span><a href="llms.txt">/llms.txt</a> · <a href="SKILL.md">/SKILL.md</a> · <a href="AGENTS.md">/AGENTS.md</a></span>
+    </footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
